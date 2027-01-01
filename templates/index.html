@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>AI Traffic Monitor</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d0d0d; color: #fff;
+      font-family: 'Segoe UI', sans-serif;
+      display: flex; flex-direction: column;
+      align-items: center; min-height: 100vh; padding: 20px;
+    }
+    h1 { font-size: 1.8rem; color: #00ffff; margin-bottom: 4px; letter-spacing: 2px; }
+    .subtitle { color: #888; font-size: 0.9rem; margin-bottom: 20px; }
+
+    .btn-group { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; justify-content: center; }
+    button {
+      padding: 10px 22px; border: none; border-radius: 6px;
+      font-size: 0.95rem; cursor: pointer; transition: 0.2s; font-weight: bold;
+    }
+    .btn-primary { background: #00c8ff; color: #000; }
+    .btn-outline { background: #1a1a1a; color: #00c8ff; border: 2px solid #00c8ff; }
+    button:hover { opacity: 0.85; transform: scale(1.03); }
+    .active { box-shadow: 0 0 14px #00c8ff99; }
+
+    .upload-area {
+      display: none; flex-direction: column; align-items: center;
+      gap: 10px; margin-bottom: 14px;
+    }
+    .upload-area.show { display: flex; }
+    .upload-area input { display: none; }
+    .upload-label {
+      padding: 10px 24px; background: #1a1a1a;
+      border: 2px dashed #00c8ff; border-radius: 8px;
+      color: #00c8ff; cursor: pointer; font-size: 0.9rem;
+    }
+    .upload-label:hover { background: #002233; }
+    #upload-status { font-size: 0.85rem; color: #aaa; }
+
+    .stream-box {
+      border: 2px solid #00c8ff44; border-radius: 10px;
+      overflow: hidden; max-width: 900px; width: 100%;
+    }
+    #stream-img, #webcam-canvas { width: 100%; display: block; }
+    #webcam-canvas { display: none; }
+
+    .stats-bar {
+      display: flex; justify-content: space-around;
+      background: #111; padding: 14px;
+      border-top: 1px solid #222; flex-wrap: wrap; gap: 10px;
+    }
+    .stat { text-align: center; }
+    .stat .label { font-size: 0.75rem; color: #888; }
+    .stat .value { font-size: 1.3rem; font-weight: bold; color: #00ffcc; }
+    .note { margin-top: 12px; font-size: 0.78rem; color: #444; }
+  </style>
+</head>
+<body>
+
+  <h1>🚦 AI Traffic Monitor</h1>
+  <p class="subtitle">Real-time vehicle detection powered by YOLOv8</p>
+
+  <div class="btn-group">
+    <button class="btn-primary active" id="btn-demo" onclick="setMode('demo')">🎥 Demo Video</button>
+    <button class="btn-outline" id="btn-upload" onclick="setMode('upload')">📂 Upload Video</button>
+    <button class="btn-outline" id="btn-webcam" onclick="setMode('webcam')">📷 Live Webcam</button>
+  </div>
+
+  <!-- Upload area -->
+  <div class="upload-area" id="upload-area">
+    <label class="upload-label" for="video-file">📁 Choose Video File</label>
+    <input type="file" id="video-file" accept="video/*" onchange="uploadVideo(this)"/>
+    <span id="upload-status">No file selected</span>
+  </div>
+
+  <!-- Speed control (shown for demo and upload modes) -->
+  <div id="speed-control" style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
+    <span style="color:#888; font-size:0.85rem;">🐢 Slow</span>
+    <input type="range" id="speed-slider" min="1" max="4" step="1" value="2"
+      style="accent-color:#00c8ff; width:160px;"
+      oninput="updateSpeed(this.value)"/>
+    <span style="color:#888; font-size:0.85rem;">🐇 Fast</span>
+    <span id="speed-label" style="color:#00ffcc; font-size:0.9rem; min-width:60px; margin-left:6px;">Normal</span>
+  </div>
+
+  <div class="stream-box">
+    <!-- Demo / Upload stream -->
+    <img id="stream-img" src="/video_feed?source=demo" alt="Loading..."/>
+    <!-- Webcam canvas -->
+    <canvas id="webcam-canvas"></canvas>
+
+    <div class="stats-bar">
+      <div class="stat"><div class="label">Total Vehicles</div><div class="value" id="stat-total">—</div></div>
+      <div class="stat"><div class="label">Congestion</div><div class="value" id="stat-congestion">—</div></div>
+      <div class="stat"><div class="label">Signal Time</div><div class="value" id="stat-signal">—</div></div>
+    </div>
+  </div>
+
+  <p class="note">⚠️ Webcam mode uses your device's camera. Allow browser permission when prompted.</p>
+
+  <!-- Hidden video element for webcam capture -->
+  <video id="webcam-video" autoplay playsinline style="display:none"></video>
+
+  <script>
+    let webcamStream = null;
+    let webcamInterval = null;
+    let currentMode = 'demo';
+
+    let currentSpeed = 1.0;
+
+    // slider 1=0.25x, 2=0.5x, 3=1x, 4=2x
+    const speedMap = { 1: 0.25, 2: 0.5, 3: 1.0, 4: 2.0 };
+    const labelMap = { 1: '0.25x (Very Slow)', 2: '0.5x (Slow)', 3: 'Normal', 4: '2x (Fast)' };
+
+    function updateSpeed(val) {
+      currentSpeed = speedMap[val];
+      document.getElementById('speed-label').textContent = labelMap[val];
+      if (currentMode === 'demo') startVideoStream('demo');
+      else if (currentMode === 'upload') startVideoStream('upload');
+    }
+
+    function startVideoStream(source) {
+      const img = document.getElementById('stream-img');
+      img.src = '/video_feed?source=' + source + '&speed=' + currentSpeed + '&t=' + Date.now();
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      ['btn-demo','btn-upload','btn-webcam'].forEach(id => {
+        document.getElementById(id).classList.remove('active');
+      });
+      document.getElementById('btn-' + mode).classList.add('active');
+
+      if (mode !== 'webcam') stopWebcam();
+
+      document.getElementById('upload-area').classList.toggle('show', mode === 'upload');
+      // Hide speed slider for webcam
+      document.getElementById('speed-control').style.display = mode === 'webcam' ? 'none' : 'flex';
+
+      const img = document.getElementById('stream-img');
+      const canvas = document.getElementById('webcam-canvas');
+
+      if (mode === 'demo') {
+        img.style.display = 'block';
+        canvas.style.display = 'none';
+        startVideoStream('demo');
+      } else if (mode === 'upload') {
+        img.style.display = 'block';
+        canvas.style.display = 'none';
+      } else if (mode === 'webcam') {
+        img.style.display = 'none';
+        canvas.style.display = 'block';
+        startWebcam();
+      }
+    }
+
+    function uploadVideo(input) {
+      const file = input.files[0];
+      if (!file) return;
+      document.getElementById('upload-status').textContent = 'Uploading...';
+      const formData = new FormData();
+      formData.append('video', file);
+      fetch('/upload_video', { method: 'POST', body: formData })
+        .then(r => r.json())
+        .then(data => {
+          document.getElementById('upload-status').textContent = '✅ ' + data.filename + ' uploaded!';
+          // Auto set to slow speed for better bike detection
+          document.getElementById('speed-slider').value = 1;
+          currentSpeed = speedMap[1];
+          document.getElementById('speed-label').textContent = labelMap[1];
+          startVideoStream('upload');
+        })
+        .catch(() => {
+          document.getElementById('upload-status').textContent = '❌ Upload failed.';
+        });
+    }
+
+    async function startWebcam() {
+      try {
+        webcamStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        const video = document.getElementById('webcam-video');
+        video.srcObject = webcamStream;
+        await video.play();
+
+        const canvas = document.getElementById('webcam-canvas');
+        const ctx = canvas.getContext('2d');
+        const sendCanvas = document.createElement('canvas');
+        const sendCtx = sendCanvas.getContext('2d');
+        let sending = false;
+
+        async function sendFrame() {
+          if (sending || video.readyState < 2) return;
+          sending = true;
+
+          sendCanvas.width = video.videoWidth;
+          sendCanvas.height = video.videoHeight;
+          sendCtx.drawImage(video, 0, 0);
+
+          sendCanvas.toBlob(async (blob) => {
+            try {
+              const arrayBuffer = await blob.arrayBuffer();
+              const response = await fetch('/webcam_feed', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: arrayBuffer
+              });
+              const imgBlob = await response.blob();
+              const url = URL.createObjectURL(imgBlob);
+              const img = new Image();
+              img.onload = () => {
+                canvas.width = img.width;
+                canvas.height = img.height;
+                ctx.drawImage(img, 0, 0);
+                URL.revokeObjectURL(url);
+                sending = false;
+              };
+              img.onerror = () => { URL.revokeObjectURL(url); sending = false; };
+              img.src = url;
+            } catch { sending = false; }
+          }, 'image/jpeg', 0.7);
+        }
+
+        // Draw raw webcam continuously for smooth preview
+        function drawLoop() {
+          if (currentMode !== 'webcam') return;
+          if (!sending && video.readyState >= 2) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0);
+          }
+          requestAnimationFrame(drawLoop);
+        }
+        drawLoop();
+
+        // Send frames to server for detection every 200ms
+        webcamInterval = setInterval(sendFrame, 200);
+
+      } catch (err) {
+        alert('❌ Could not access webcam: ' + err.message);
+      }
+    }
+
+    function stopWebcam() {
+      if (webcamInterval) { clearInterval(webcamInterval); webcamInterval = null; }
+      if (webcamStream) { webcamStream.getTracks().forEach(t => t.stop()); webcamStream = null; }
+    }
+
+    // Poll stats every 1.5s
+    setInterval(() => {
+      fetch('/stats').then(r => r.json()).then(data => {
+        document.getElementById('stat-total').textContent = data.total;
+        document.getElementById('stat-congestion').textContent = data.congestion;
+        document.getElementById('stat-signal').textContent = data.signal_time + 's';
+      });
+    }, 1500);
+  </script>
+
+</body>
+</html>

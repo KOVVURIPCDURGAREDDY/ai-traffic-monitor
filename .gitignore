@@ -1,0 +1,23 @@
+# Model file (too large for GitHub, auto-downloaded on startup)
+yolov8n.pt
+
+# Video files (too large for GitHub)
+*.mp4
+*.avi
+*.mov
+
+# Uploaded videos folder
+uploads/
+
+# SSL certs
+ssl_cert.*
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# IDE
+.vscode/
+.idea/
